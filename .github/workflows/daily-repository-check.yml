@@ -1,0 +1,68 @@
+name: Daily repository checks (Futu refresh unavailable)
+
+on:
+  # 06:00 Asia/Hong_Kong, Tuesday-Saturday (after the prior U.S. trading day).
+  # GitHub cron uses UTC; weekdays 22:00 UTC map to the next local day at 06:00.
+  schedule:
+    - cron: '0 22 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-repository-check
+  cancel-in-progress: false
+
+jobs:
+  offline-quality-checks:
+    name: Offline regression and dashboard integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install project requirements
+        run: python -m pip install -r requirements.txt
+
+      - name: Run offline capture identity tests
+        run: python scripts/test_capture_identity.py
+
+      - name: Run offline dynamic capture checkpoint tests
+        run: python scripts/test_dynamic_capture_progress.py
+
+      - name: Check current dashboard artifact
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path('index.html')
+          if not path.is_file() or path.stat().st_size < 1_000_000:
+              sys.exit('FAIL: index.html is missing or unexpectedly small')
+          html = path.read_text(encoding='utf-8')
+          required = ('<html', '</html>', 'Plotly.react', 'plotly.js')
+          missing = [token for token in required if token not in html]
+          if missing:
+              sys.exit(f'FAIL: index.html is missing expected markers: {missing}')
+          print(f'PASS: index.html exists ({path.stat().st_size:,} bytes) and contains embedded Plotly.')
+          PY
+
+      - name: Record automation boundary
+        if: always()
+        run: |
+          {
+            echo '## Daily repository checks'
+            echo ''
+            echo '- Offline regression checks and the committed dashboard artifact were checked.'
+            echo '- **Futu market screening, basic-info, K-line retrieval, and Watchlist US 02 synchronization were not run:** GitHub-hosted runners cannot access the Manus Futu connector.'
+            echo '- **GitHub Pages was not redeployed:** without fresh Futu data, republishing would only expose the old snapshot as if it were current.'
+            echo '- A successful run is a repository-quality check only; it is not a completed daily market update.'
+          } >> "$GITHUB_STEP_SUMMARY"
